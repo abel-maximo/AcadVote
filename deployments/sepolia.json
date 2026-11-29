@@ -1,0 +1,14 @@
+{
+  "network": "sepolia",
+  "chainId": 11155111,
+  "address": "0xaaEBF4596803dD656137B48B426899f7761521D5",
+  "deployTx": "0x7d1e529ebf55ea24ea998c550323b9a464ed6a22d5ca577a40b40a0e11e9ff80",
+  "block": 12238190,
+  "gasUsed": "12308330",
+  "gasPriceGwei": "0.000000022",
+  "constructorArgs": [
+    "0xfF0A6139c12BC25FB4EF239311d869A8DEADC75A",
+    "0xfF0A6139c12BC25FB4EF239311d869A8DEADC75A"
+  ],
+  "timestamp": "2026-11-29T17:29:16.101Z"
+}

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AcadVote — Votação on-chain (Sepolia)</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #1d2433; background: #f5f7fb; }
+    main { max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    .card { background: #fff; border: 1px solid #dde3ee; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+    input, button { font: inherit; padding: .5rem .75rem; border-radius: 6px; border: 1px solid #b9c3d6; }
+    button { background: #2b59c3; color: #fff; border: none; cursor: pointer; }
+    button:disabled { background: #9aa8c7; cursor: not-allowed; }
+    .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .5rem 0; }
+    .cand { display: flex; justify-content: space-between; align-items: center; padding: .5rem 0; border-bottom: 1px solid #eef1f6; }
+    .bar { height: 6px; background: #2b59c3; border-radius: 3px; margin-top: 4px; }
+    #log { font-family: ui-monospace, monospace; font-size: .85rem; white-space: pre-wrap; word-break: break-all; }
+    small { color: #5b6478; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>AcadVote</h1>
+  <p><small>DApp de demonstração — contrato <code>VotacaoDAO</code> na testnet Sepolia. Nunca use em mainnet.</small></p>
+
+  <div class="card">
+    <div class="row">
+      <button id="btnConectar">Conectar MetaMask</button>
+      <span id="conta"><small>não conectado</small></span>
+    </div>
+    <div class="row">
+      <input id="endereco" size="44" placeholder="Endereço do contrato (0x...)" />
+      <input id="eleicaoId" type="number" min="0" value="0" style="width:6rem" />
+      <button id="btnCarregar" disabled>Carregar eleição</button>
+    </div>
+  </div>
+
+  <div class="card" id="painel" hidden>
+    <h2 id="titulo"></h2>
+    <p><small id="meta"></small></p>
+    <div id="candidatos"></div>
+    <div class="row">
+      <button id="btnEncerrar">Encerrar e apurar</button>
+      <span id="vencedor"></span>
+    </div>
+  </div>
+
+  <div class="card"><strong>Log</strong><div id="log"></div></div>
+</main>
+
+<script type="module">
+  import { ethers } from "https://cdn.jsdelivr.net/npm/ethers@6.17.0/dist/ethers.min.js";
+
+  const SEPOLIA = "0xaa36a7";
+  const ABI = [
+    "function obterEleicao(uint256) view returns (string titulo,uint64 inicio,uint64 fim,uint32 totalVotos,uint8 numCandidatos,uint8 status,uint8 vencedor,bool empate)",
+    "function obterResultado(uint256) view returns (string[] nomes,uint32[] votos)",
+    "function eleitorHabilitado(uint256,address) view returns (bool)",
+    "function jaVotou(uint256,address) view returns (bool)",
+    "function votar(uint256,uint8)",
+    "function encerrarEleicao(uint256)",
+    "error EleitorNaoHabilitado(address)", "error VotoDuplicado(address)", "error ForaDaJanelaDeVotacao(uint64,uint64,uint64)",
+    "error VotacaoAindaAberta(uint64)", "error StatusInvalido(uint8)", "error CandidatoInvalido(uint8)",
+    "error EleicaoInexistente(uint256)", "error EnforcedPause()",
+  ];
+  const STATUS = ["Criada", "Encerrada", "Cancelada"];
+  const $ = (id) => document.getElementById(id);
+  let signer, contrato, conta;
+
+  const log = (msg) => { $("log").textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + $("log").textContent; };
+  $("endereco").value = localStorage.getItem("acadvote.addr") || "";
+
+  function erroLegivel(e) {
+    const data = e?.data || e?.info?.error?.data || e?.error?.data;
+    try { if (data && contrato) { const p = contrato.interface.parseError(data); if (p) return `${p.name}(${p.args.join(", ")})`; } } catch {}
+    return e?.shortMessage || e?.reason || e?.message || String(e);
+  }
+
+  $("btnConectar").onclick = async () => {
+    if (!window.ethereum) return log("MetaMask não encontrada.");
+    try {
+      await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA }] });
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      signer = await provider.getSigner();
+      conta = await signer.getAddress();
+      $("conta").textContent = conta;
+      $("btnCarregar").disabled = false;
+      log("Conectado à Sepolia.");
+    } catch (e) { log("Erro ao conectar: " + erroLegivel(e)); }
+  };
+
+  async function carregar() {
+    const addr = $("endereco").value.trim();
+    if (!ethers.isAddress(addr)) return log("Endereço de contrato inválido.");
+    localStorage.setItem("acadvote.addr", addr);
+    contrato = new ethers.Contract(addr, ABI, signer);
+    const id = BigInt($("eleicaoId").value || 0);
+    try {
+      const e = await contrato.obterEleicao(id);
+      const [nomes, votos] = await contrato.obterResultado(id);
+      const habilitado = await contrato.eleitorHabilitado(id, conta);
+      const votou = await contrato.jaVotou(id, conta);
+      const agora = Math.floor(Date.now() / 1000);
+      const aberta = Number(e.status) === 0 && agora >= Number(e.inicio) && agora <= Number(e.fim);
+
+      $("painel").hidden = false;
+      $("titulo").textContent = e.titulo;
+      $("meta").textContent =
+        `Status: ${STATUS[Number(e.status)]} · ${new Date(Number(e.inicio) * 1000).toLocaleString()} → ${new Date(Number(e.fim) * 1000).toLocaleString()}` +
+        ` · Total: ${e.totalVotos} · Você: ${habilitado ? "habilitado" : "não habilitado"}${votou ? " (já votou)" : ""}`;
+
+      const box = $("candidatos"); box.replaceChildren();
+      const total = Math.max(1, Number(e.totalVotos));
+      nomes.forEach((nome, i) => {
+        const linha = document.createElement("div"); linha.className = "cand";
+        const info = document.createElement("div"); info.style.flex = "1";
+        info.textContent = `#${i} ${nome} — ${votos[i]} voto(s)`;
+        const bar = document.createElement("div"); bar.className = "bar"; bar.style.width = `${(Number(votos[i]) / total) * 100}%`;
+        info.appendChild(bar);
+        const btn = document.createElement("button"); btn.textContent = "Votar";
+        btn.disabled = !aberta || !habilitado || votou;
+        btn.onclick = () => enviar(() => contrato.votar(id, i), `Voto em #${i}`);
+        linha.append(info, btn); box.appendChild(linha);
+      });
+
+      $("btnEncerrar").disabled = !(Number(e.status) === 0 && agora > Number(e.fim));
+      $("btnEncerrar").onclick = () => enviar(() => contrato.encerrarEleicao(id), "Encerramento");
+      $("vencedor").textContent = Number(e.status) === 1 ? `Vencedor: #${e.vencedor} ${nomes[Number(e.vencedor)]}${e.empate ? " (EMPATE)" : ""}` : "";
+    } catch (e) { log("Erro ao carregar: " + erroLegivel(e)); }
+  }
+
+  async function enviar(fn, rotulo) {
+    try {
+      const tx = await fn();
+      log(`${rotulo} enviado: https://sepolia.etherscan.io/tx/${tx.hash}`);
+      const r = await tx.wait();
+      log(`${rotulo} confirmado no bloco ${r.blockNumber} (gas ${r.gasUsed}).`);
+      await carregar();
+    } catch (e) { log(`${rotulo} falhou: ` + erroLegivel(e)); }
+  }
+
+  $("btnCarregar").onclick = carregar;
+  window.ethereum?.on?.("accountsChanged", () => location.reload());
+  window.ethereum?.on?.("chainChanged", () => location.reload());
+</script>
+</body>
+</html>
